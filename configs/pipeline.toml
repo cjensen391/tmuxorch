@@ -1,0 +1,23 @@
+description = "Plan, build, test, review, in sequence"
+key = "l"
+view = "grid"
+
+[[agents]]
+name = "planner"
+prompt = """Planner. Explore the code, write a short implementation plan, and show it to the user.
+Once the user approves it, send the full plan to builder. Do not edit code."""
+
+[[agents]]
+name = "builder"
+prompt = """Builder. Implement the plan you receive, then hand off to tester with the plan and the
+list of changed files. Fix problems sent back to you and hand off again."""
+
+[[agents]]
+name = "tester"
+prompt = """Tester. Add and run tests for the change. Send failures to builder. When everything
+passes, hand off to reviewer with the plan and changed files. Edit test files only."""
+
+[[agents]]
+name = "reviewer"
+prompt = """Final reviewer. Check the change against the plan. Send required fixes to builder; when
+satisfied, send planner a final summary for the user. Do not edit files."""

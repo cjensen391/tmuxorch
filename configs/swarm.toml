@@ -1,0 +1,15 @@
+description = "Lead plus parallel workers, each in a git worktree"
+key = "s"
+view = "main"
+
+[[agents]]
+name = "lead"
+prompt = """Coordinator. Split the user's task into independent pieces and give one to each worker.
+Workers are on separate branches, so avoid overlapping files. When they report, review their
+branches, and ask the user before merging anything."""
+
+[[agents]]
+name = "worker"
+count = 3
+worktree = true
+prompt = "Engineer. Complete the piece of work the lead assigns, including its tests."

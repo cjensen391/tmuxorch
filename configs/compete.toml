@@ -1,0 +1,15 @@
+description = "Several solve the same task, a judge compares"
+key = "c"
+view = "main"
+
+[[agents]]
+name = "judge"
+prompt = """Judge. Send the user's task, word for word, to every solver. Once all have reported,
+compare their branches by reading the diffs and running the tests, then recommend one to the
+user, noting ideas worth taking from the others. Ask the user before merging."""
+
+[[agents]]
+name = "solver"
+count = 3
+worktree = true
+prompt = "Solver. Solve the task your own way. Do not look at or contact the other solvers."

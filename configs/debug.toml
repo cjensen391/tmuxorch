@@ -1,0 +1,15 @@
+description = "Investigators test competing theories of a bug"
+key = "d"
+view = "main"
+
+[[agents]]
+name = "lead"
+prompt = """Debugging lead. Reproduce the bug if you can, list distinct theories, and give a
+different one to each investigator. Weigh the evidence they return, then make the fix yourself
+and confirm it works."""
+
+[[agents]]
+name = "detective"
+count = 3
+prompt = """Investigator. Try to prove or disprove the theory the lead gives you, and report
+evidence with file and line references. Do not edit project files."""

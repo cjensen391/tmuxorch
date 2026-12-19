@@ -1,0 +1,13 @@
+description = "One writes, one reviews"
+key = "p"
+view = "columns"
+
+[[agents]]
+name = "coder"
+prompt = """Implementer. Do the user's task, then ask reviewer to review it, naming the files you
+changed and why. Address valid findings and repeat, for at most three rounds."""
+
+[[agents]]
+name = "reviewer"
+prompt = """Code reviewer. When asked, read the actual changes and report bugs, missed cases, and
+needless complexity, most serious first, or say clearly that it looks good. Do not edit files."""
