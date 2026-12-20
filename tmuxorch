@@ -125,7 +125,9 @@ def sessions():
 
 
 def option(target, name):
-    return tmux("show-options", "-qv", "-t", target, name, check=False)
+    """A tmuxorch setting: per pane for pane ids (%N), otherwise per session."""
+    scope = ["-p"] if target.startswith("%") else []
+    return tmux("show-options", *scope, "-qv", "-t", target, name, check=False)
 
 
 def find_session(name=None):
@@ -241,6 +243,28 @@ def claude_command(agent, session, has_task):
     return line + (' -- "$TMUXORCH_TASK"' if has_task else "")
 
 
+def agent_env(agent, session, team, lead, task=None):
+    env = {
+        "TMUXORCH_SESSION": session,
+        "TMUXORCH_ROLE": agent["name"],
+        "TMUXORCH_PROMPT": PROTOCOL.format(
+            role=agent["name"], prompt=agent["prompt"].strip(), team=team, lead=lead, cli=CLI,
+            workspace=WORKTREE if agent.get("worktree") else SHARED),
+    }
+    if SOCKET:
+        env["TMUXORCH_SOCKET"] = SOCKET
+    if task:
+        env["TMUXORCH_TASK"] = task
+    return env
+
+
+def require_git(root, what):
+    if subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+                      capture_output=True).returncode:
+        raise Error(f"{what} needs its own git worktree, but {root} is not a git repository with "
+                    "a commit. Fix that, or share the folder instead")
+
+
 def up(config_name, directory=".", name=None, view=None, workers=None, task=None,
        worktrees=True, dry_run=False, mode="full", budget=None):
     configs = load_configs()
@@ -269,10 +293,8 @@ def up(config_name, directory=".", name=None, view=None, workers=None, task=None
             raise Error(f"a tmux session named {session!r} already exists; choose another --name")
         if not shutil.which(shlex.split(CLAUDE)[0]):
             raise Error(f"{CLAUDE!r} is not on PATH")
-        if any(a.get("worktree") for a in agents) and subprocess.run(
-                ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"], capture_output=True).returncode:
-            raise Error(f"{config_name!r} gives agents their own git worktrees, but {root} is not a git "
-                        "repository with a commit. Fix that, or use --no-worktrees to share the folder")
+        if any(a.get("worktree") for a in agents):
+            require_git(root, f"{config_name!r} (use --no-worktrees to share the folder)")
 
     team = ", ".join(a["name"] for a in agents)
     session_id = None
@@ -280,17 +302,7 @@ def up(config_name, directory=".", name=None, view=None, workers=None, task=None
     try:
         for index, agent in enumerate(agents):
             first = index == 0
-            env = {
-                "TMUXORCH_SESSION": session,
-                "TMUXORCH_ROLE": agent["name"],
-                "TMUXORCH_PROMPT": PROTOCOL.format(
-                    role=agent["name"], prompt=agent["prompt"].strip(), team=team,
-                    lead=agents[0]["name"], cli=CLI, workspace=WORKTREE if agent.get("worktree") else SHARED),
-            }
-            if SOCKET:
-                env["TMUXORCH_SOCKET"] = SOCKET
-            if first and task:
-                env["TMUXORCH_TASK"] = task
+            env = agent_env(agent, session, team, agents[0]["name"], task if first else None)
             command = claude_command(agent, session, first and task)
             if dry_run:
                 print(f"[{agent['name']}] {command}")
@@ -309,7 +321,7 @@ def up(config_name, directory=".", name=None, view=None, workers=None, task=None
                 ledger = write_ledger({
                     "session": session, "config": config_name, "directory": str(root),
                     "mode": mode, "started": time.time(),
-                    "agents": [{k: a.get(k) for k in ("name", "session_id", "model", "effort")}
+                    "agents": [{k: a.get(k) for k in ("name", "session_id", "model", "effort", "worktree")}
                                for a in agents]}, new=True)
                 tmux("set-option", "-t", session_id, "@tmuxorch_ledger", str(ledger))
                 tmux("set-option", "-t", session_id, "@tmuxorch_budget", str(budget or ""))
@@ -349,6 +361,8 @@ def set_view(session_id, view):
     if layout:
         previous = first
         for _, pane, _ in agents[1:]:
+            if option(pane, "@tmuxorch_own_window"):  # added with its own window: leave it there
+                continue
             tmux("join-pane", "-d", "-s", pane, "-t", previous)
             tmux("select-layout", "-t", first, "tiled")  # even out, so there is room for the next
             previous = pane
@@ -586,6 +600,147 @@ def print_costs(ledger, live=True):
               f"{tokens(t['cache_read']):>8} {tokens(t['output']):>8} {money(t['cost']):>9}")
 
 
+# --- adding and removing agents --------------------------------------------
+
+def add_agent(session_id, template=None, name=None, prompt=None, model=None, task=None,
+              own_window=False, announce=True):
+    """Start one more agent in a running team."""
+    session = tmux("display-message", "-p", "-t", session_id, "#{session_name}")
+    root = Path(option(session_id, "@tmuxorch_dir"))
+    ledger = load_ledger(session_id)
+    current = agents_in(session_id)
+    names = {role for role, _, _ in current} | {a["name"] for a in ledger["agents"]}
+    agent, numbered = {}, False
+    if template:
+        config = load_configs().get(option(session_id, "@tmuxorch"))
+        found = [a for a in (config or {}).get("agents", []) if a["name"] == template]
+        if not found:
+            raise Error(f"no role {template!r} in this team's config; use --prompt to describe a new one")
+        agent = {k: v for k, v in found[0].items() if k != "count"}
+        numbered = "count" in found[0] and not name  # worker -> worker4
+        if found[0] is config["agents"][0]:  # a second lead is a helper, not an entry point
+            agent["prompt"] = "Second " + agent["prompt"][0].lower() + agent["prompt"][1:]
+    if prompt:
+        agent["prompt"] = prompt
+    if not agent.get("prompt"):
+        raise Error("give a role from the config, or describe the new agent with --prompt")
+    base = name or template
+    if not base or not re.fullmatch(r"[A-Za-z][\w-]*", base):
+        raise Error("the new agent needs a name made of letters, digits, - or _")
+    name = base
+    if numbered or name in names:
+        n = 1 if numbered else 2
+        stem = base.rstrip("0123456789") if not numbered else base
+        stem = stem or base
+        while f"{stem}{n}" in names:
+            n += 1
+        name = f"{stem}{n}"
+    if not current:
+        raise Error("this team has no agents left")
+    agent |= COST_MODES[ledger.get("mode", "full")][2] | {"name": name, "session_id": str(uuid.uuid4())}
+    if model:
+        agent["model"] = model
+    if agent.get("worktree"):
+        require_git(root, name)
+    team = ", ".join([role for role, _, _ in current] + [name])
+    lead = current[0][0]
+    command = claude_command(agent, session, bool(task))
+    flags = [x for k, v in agent_env(agent, session, team, lead, task).items() for x in ("-e", f"{k}={v}")]
+    pane = tmux("new-window", *flags, "-d", "-P", "-n", name, "-c", str(root),
+                "-t", f"{session_id}:", "-F", "#{pane_id}")
+    index = max(int(option(p, "@tmuxorch_index") or 0) for _, p, _ in current) + 1
+    tmux("set-option", "-p", "-t", pane, "@tmuxorch_role", name)
+    tmux("set-option", "-p", "-t", pane, "@tmuxorch_index", str(index))
+    if own_window:
+        tmux("set-option", "-p", "-t", pane, "@tmuxorch_own_window", "1")
+    ledger["agents"].append({k: agent.get(k) for k in ("name", "session_id", "model", "effort", "worktree")})
+    write_ledger(ledger)
+    set_view(session_id, option(session_id, "@tmuxorch_view") or "main")
+    tmux("send-keys", "-t", pane, "-l", command)
+    tmux("send-keys", "-t", pane, "Enter")
+    tmux("select-window", "-t", pane)
+    tmux("select-pane", "-t", pane)
+    if announce and name != lead:
+        summary = re.split(r"(?<=\.)\s", agent["prompt"].strip(), maxsplit=1)[0]
+        try:
+            send(session_id, lead, f'[tmuxorch] The user added a teammate, "{name}": {summary} '
+                 f"It is starting now. Message it with send when you have work for it.")
+        except Error as err:
+            print(f"note: could not tell {lead} about {name}: {err}", file=sys.stderr)
+    return name
+
+
+def remove_agent(session_id, role):
+    agents = agents_in(session_id)
+    if agents and agents[0][0] == role:
+        raise Error(f"{role} is the lead; stop the whole team instead")
+    pane, _ = find_agent(session_id, role)
+    worktree = any(a["name"] == role and a.get("worktree") for a in load_ledger(session_id)["agents"])
+    tmux("kill-pane", "-t", pane)
+    set_view(session_id, option(session_id, "@tmuxorch_view") or "main")
+    return worktree
+
+
+def pick_and_add(session_id):
+    """Popup: one key picks the kind of agent to add."""
+    config = load_configs().get(option(session_id, "@tmuxorch")) or {"agents": []}
+    templates = config["agents"][:9]
+    models = [None, "sonnet", "haiku", "opus"]
+    model, own = None, False
+    with SingleKeys():
+        while True:
+            print("\033[2J\033[H\033[1mAdd an agent\033[0m\n")
+            for n, a in enumerate(templates, 1):
+                text = a["prompt"].strip().split("\n")[0][:52]
+                print(f"  \033[1;36m{n}\033[0m  {a['name']:<11} {text}")
+            print("  \033[1;36mn\033[0m  new role you describe\n")
+            print(f"  \033[1;36mm\033[0m model: {model or 'team default'}   "
+                  f"\033[1;36mw\033[0m place: {'own window' if own else 'in the layout'}   "
+                  "\033[1;36mq\033[0m cancel")
+            key = read_key()
+            if key in ("q", "\x1b", "\x04", ""):
+                return
+            if key == "m":
+                model = models[(models.index(model) + 1) % len(models)]
+            elif key == "w":
+                own = not own
+            elif key == "n" or (key.isdigit() and 1 <= int(key) <= len(templates)):
+                template = name = prompt = None
+                if key == "n":
+                    name = line_input("\nName (one word, e.g. docs): ").strip()
+                    prompt = line_input("What does it do? ").strip()
+                else:
+                    template = templates[int(key) - 1]["name"]
+                task = line_input("First task (Enter for none): ").strip() or None
+                try:
+                    added = add_agent(session_id, template, name, prompt, model, task, own)
+                    print(f"\nadded {added}")
+                    time.sleep(0.6)
+                    return
+                except Error as err:
+                    print(f"\n{err}\nPress any key.")
+                    read_key()
+
+
+def pick_and_remove(session_id):
+    agents = agents_in(session_id)[1:10]
+    if not agents:
+        input("Only the lead is left. Press Enter.")
+        return
+    with SingleKeys():
+        print("\033[2J\033[H\033[1mRemove an agent\033[0m  (its pane closes, its cost record stays)\n")
+        for n, (role, pane, command) in enumerate(agents, 1):
+            print(f"  \033[1;36m{n}\033[0m  {role:<14} {agent_state(pane, command)}")
+        print("\n  \033[1;36mq\033[0m cancel")
+        key = read_key()
+        if not (key.isdigit() and 1 <= int(key) <= len(agents)):
+            return
+        role = agents[int(key) - 1][0]
+        print(f"\nRemove {role}? (y/n)")
+        if read_key().lower() == "y":
+            remove_agent(session_id, role)
+
+
 # --- talking to agents -----------------------------------------------------
 
 def agent_state(pane, command):
@@ -664,6 +819,9 @@ def menu(client, session_id):
         items.append("")
         if agents:
             items += [f"  message {agents[0][0]}", "t", popup("ask", "-s", session_id, height="8")]
+        items += ["  add agent", "a", popup("add", "-s", session_id, height="20")]
+        if len(agents) > 1:
+            items += ["  remove agent", "d", popup("remove", "-s", session_id, height="18")]
         budget = budget_of(session_id)
         items += [f"  costs: {option(session_id, '@tmuxorch_total') or 'not counted yet'}", "$",
                   popup("cost", "-s", session_id, "--wait", height="50%"),
@@ -724,6 +882,15 @@ def key_reference():
         return min(keys, key=lambda k: (len(k), not k.isalpha()), default=None)
 
     out = [f"\033[1mKeyboard reference\033[0m   press {prefix}, release, then the key"]
+    menu_key = lookup(r"run-shell.*tmuxorch menu ")
+    if menu_key:
+        out += [f"\n\033[1mtmuxorch menu\033[0m   {prefix} {menu_key}, then",
+                "  \033[1;36mm g c r w \033[0m view: main, grid, columns, rows, windows",
+                "  \033[1;36m1-9       \033[0m jump to an agent",
+                "  \033[1;36ma / d     \033[0m add / remove an agent",
+                "  \033[1;36mt         \033[0m message the lead",
+                "  \033[1;36m$ / b     \033[0m costs / budget",
+                "  \033[1;36mn / X     \033[0m launch another team / stop this one"]
     for section, rows in KEY_GUIDE:
         shown = []
         for text, patterns in rows:
@@ -896,6 +1063,18 @@ def main():
     p = sub.add_parser("budget", help="show or change a running team's budget")
     p.add_argument("amount", nargs="?", help="dollars, +dollars to add, or off")
     p.add_argument("-s", "--session")
+    p = sub.add_parser("add", help="add an agent to a running team")
+    p.add_argument("role", nargs="?", help="a role from the team's config, e.g. worker or tests")
+    p.add_argument("-n", "--name", help="name for a new kind of agent")
+    p.add_argument("-p", "--prompt", help="what a new kind of agent does")
+    p.add_argument("--model", help="e.g. sonnet, haiku, opus (default: the team's mode)")
+    p.add_argument("-t", "--task", help="first task for the new agent")
+    p.add_argument("--window", action="store_true", help="give it its own window")
+    p.add_argument("--quiet", action="store_true", help="do not tell the lead")
+    p.add_argument("-s", "--session")
+    p = sub.add_parser("remove", help="stop one agent in a running team")
+    p.add_argument("role", nargs="?")
+    p.add_argument("-s", "--session")
     p = sub.add_parser("watch")
     p.add_argument("session_id")
     p = sub.add_parser("ask")  # used by the popup menu
@@ -999,6 +1178,24 @@ def main():
         else:
             value = set_budget(session_id, amount)
             print(f"{name}: budget {money(value) if value else 'off'}")
+    elif a.cmd == "add":
+        session_id = find_session(a.session)[1]
+        if not (a.role or a.name or a.prompt) and sys.stdin.isatty():
+            pick_and_add(session_id)
+        else:
+            added = add_agent(session_id, a.role, a.name, a.prompt, a.model, a.task, a.window,
+                              not a.quiet)
+            print(f"added {added}")
+    elif a.cmd == "remove":
+        session_id = find_session(a.session)[1]
+        if not a.role and sys.stdin.isatty():
+            pick_and_remove(session_id)
+        elif not a.role:
+            raise Error("name the agent to remove")
+        elif remove_agent(session_id, a.role):
+            print(f"removed {a.role}; its git worktree and branch are kept")
+        else:
+            print(f"removed {a.role}")
     elif a.cmd == "watch":
         watch(a.session_id)
     elif a.cmd == "ask":
