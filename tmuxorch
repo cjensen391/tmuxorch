@@ -336,7 +336,7 @@ def up(config_name, directory=".", name=None, view=None, workers=None, task=None
             return session
         set_view(session_id, view or config["view"])
         for pane, command in panes:
-            tmux("send-keys", "-t", pane, "-l", command)
+            tmux("send-keys", "-t", pane, "-l", "clear && " + command)  # start on a clean screen
             tmux("send-keys", "-t", pane, "Enter")
     except (Error, KeyboardInterrupt):
         if session_id:
@@ -656,7 +656,7 @@ def add_agent(session_id, template=None, name=None, prompt=None, model=None, tas
     ledger["agents"].append({k: agent.get(k) for k in ("name", "session_id", "model", "effort", "worktree")})
     write_ledger(ledger)
     set_view(session_id, option(session_id, "@tmuxorch_view") or "main")
-    tmux("send-keys", "-t", pane, "-l", command)
+    tmux("send-keys", "-t", pane, "-l", "clear && " + command)  # start on a clean screen
     tmux("send-keys", "-t", pane, "Enter")
     tmux("select-window", "-t", pane)
     tmux("select-pane", "-t", pane)
