@@ -778,6 +778,12 @@ def send(session_id, role, message):
 
 # --- keystroke interfaces --------------------------------------------------
 
+def pretty_path(path):
+    """A path with the home folder shown as ~."""
+    path, home = str(path), str(Path.home())
+    return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
 def self_command(*args):
     return shlex.join([sys.executable, str(SCRIPT), *args])
 
@@ -967,7 +973,7 @@ def launcher_loop(configs, by_key):
         last = {}
         for run in read_ledgers():
             last.setdefault(run.get("config"), run.get("cost"))
-        print("\033[2J\033[H\033[1mtmuxorch\033[0m  " + str(Path.cwd()) + "\n")
+        print("\033[2J\033[H\033[1mtmuxorch\033[0m  " + pretty_path(Path.cwd()) + "\n")
         for key, name in by_key.items():
             spent = f"  \033[2mlast run {money(last[name])}\033[0m" if last.get(name) else ""
             print(f"  \033[1;36m{key}\033[0m  {name:<10} {configs[name].get('description', ''):<52}{spent}")
@@ -975,7 +981,7 @@ def launcher_loop(configs, by_key):
             print("\nRunning")
             for n, (name, info) in enumerate(running, 1):
                 spent = option(info[0], "@tmuxorch_total")
-                print(f"  \033[1;36m{n}\033[0m  {name}  ({info[3]})  {spent}")
+                print(f"  \033[1;36m{n}\033[0m  {name}  ({pretty_path(info[3])})  {spent}")
         print(f"\n  \033[1;36mv\033[0m view: {view or 'default'}   "
               f"\033[1;36m+/-\033[0m workers: {workers or 'default'}   "
               f"\033[1;36me\033[0m cost mode: {mode} ({COST_MODES[mode][0]})\n"
