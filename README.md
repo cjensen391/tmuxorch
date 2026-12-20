@@ -34,18 +34,7 @@ tmuxorch
 Press a key to pick a team, type a first task for the lead (or press Enter to start
 without one), and you're attached to the session.
 
-```
-  c  compete    Several solve the same task, a judge compares
-  d  debug      Investigators test competing theories of a bug
-  p  pair       One writes, one reviews                       last run $0.19
-  l  pipeline   Plan, build, test, review, in sequence
-  r  review     Bug, security, and performance reviewers
-  s  swarm      Lead plus parallel workers, each in a git worktree
-  t  team       Lead delegates to frontend, backend, and tests
-
-  v view: default   +/- workers: default   e cost mode: full
-  b budget: config default   ? keys   q quit
-```
+<img src="docs/launcher.png" width="760" alt="The tmuxorch launcher: one key for each of seven team setups, with the last run's cost beside two of them, and keys for view, workers, cost mode and budget">
 
 The first time Claude Code runs in a folder, it asks each agent whether you trust the
 folder. Answer in each pane.
