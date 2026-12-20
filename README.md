@@ -9,6 +9,11 @@ cost so far, with an optional budget that stops the team when it runs out.
 
 One Python file, no dependencies.
 
+<img src="docs/team.png" width="900" alt="A running tmuxorch team in tmux: the lead on the left explains how it split a task between frontend, backend and tests agents, which work in three panes on the right. Each pane border shows that agent's cost and the team total against a $2.00 budget.">
+
+*A `team` working on a small todo app in lean mode. The lead has split the task, and the
+three helpers are working. Each pane border shows that agent's cost and the team total.*
+
 ## Requirements
 
 - tmux 3.2 or newer
